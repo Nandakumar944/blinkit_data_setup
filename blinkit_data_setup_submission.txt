@@ -1,0 +1,118 @@
+-- =============================================
+-- 1. Create Database
+-- =============================================
+CREATE DATABASE IF NOT EXISTS blinkit_data;
+USE blinkit_data;
+
+-- =============================================
+-- 2. Create Base Tables
+-- =============================================
+
+-- Table: all_blinkit_category_scraping_stream
+DROP TABLE IF EXISTS all_blinkit_category_scraping_stream;
+CREATE TABLE all_blinkit_category_scraping_stream (
+    created_at DATETIME,
+    l1_category_id VARCHAR(20),
+    l2_category_id VARCHAR(20),
+    store_id VARCHAR(20),
+    sku_id VARCHAR(20),
+    sku_name VARCHAR(255),
+    selling_price DECIMAL(10,2),
+    mrp DECIMAL(10,2),
+    inventory INT,
+    image_url VARCHAR(500),
+    brand_id VARCHAR(20),
+    brand VARCHAR(255),
+    unit VARCHAR(50)
+);
+
+-- Table: blinkit_categories
+DROP TABLE IF EXISTS blinkit_categories;
+CREATE TABLE blinkit_categories (
+    category_id VARCHAR(20),
+    subcategory_id VARCHAR(20),
+    category_name VARCHAR(255),
+    subcategory_name VARCHAR(255),
+    sku_id VARCHAR(20)
+);
+
+-- Table: blinkit_city_map
+DROP TABLE IF EXISTS blinkit_city_map;
+CREATE TABLE blinkit_city_map (
+    store_id VARCHAR(20),
+    city VARCHAR(255)
+);
+
+-- =============================================
+-- 3. Load CSV Data into Base Tables (Commented Out)
+-- =============================================
+
+/*
+-- all_blinkit_category_scraping_stream
+LOAD DATA LOCAL INFILE '/Users/nandakumar/Downloads/all_blinkit_category_scraping_stream.csv'
+INTO TABLE all_blinkit_category_scraping_stream
+FIELDS TERMINATED BY ','
+ENCLOSED BY '"'
+LINES TERMINATED BY '\n'
+IGNORE 1 ROWS;
+
+-- blinkit_categories
+LOAD DATA LOCAL INFILE '/Users/nandakumar/Downloads/blinkit_categories.csv'
+INTO TABLE blinkit_categories
+FIELDS TERMINATED BY ','
+ENCLOSED BY '"'
+LINES TERMINATED BY '\n'
+IGNORE 1 ROWS;
+
+-- blinkit_city_map
+LOAD DATA LOCAL INFILE '/Users/nandakumar/Downloads/blinkit_city_map.csv'
+INTO TABLE blinkit_city_map
+FIELDS TERMINATED BY ','
+ENCLOSED BY '"'
+LINES TERMINATED BY '\n'
+IGNORE 1 ROWS;
+*/
+
+-- =============================================
+-- 4. Create Derived Table: blinkit_city_insights
+-- =============================================
+
+DROP TABLE IF EXISTS blinkit_city_insights;
+
+CREATE TABLE blinkit_city_insights AS
+WITH inventory_diff AS (
+    SELECT
+        a.store_id,
+        c.city,
+        a.sku_id,
+        a.l1_category_id,
+        a.l2_category_id,
+        a.created_at,
+        a.inventory,
+        LAG(a.inventory) OVER (PARTITION BY a.store_id, a.sku_id ORDER BY a.created_at) AS prev_inventory
+    FROM all_blinkit_category_scraping_stream a
+    JOIN blinkit_city_map c ON a.store_id = c.store_id
+),
+est_sales AS (
+    SELECT
+        store_id,
+        city,
+        sku_id,
+        l1_category_id,
+        l2_category_id,
+        created_at,
+        CASE
+            WHEN prev_inventory IS NULL THEN 0
+            WHEN prev_inventory > inventory THEN prev_inventory - inventory
+            ELSE 0  -- restock case: can use avg previous sales if desired
+        END AS est_qty_sold
+    FROM inventory_diff
+)
+SELECT
+    city,
+    l1_category_id,
+    l2_category_id,
+    sku_id,
+    SUM(est_qty_sold) AS est_qty_sold
+FROM est_sales
+GROUP BY city, l1_category_id, l2_category_id, sku_id;
